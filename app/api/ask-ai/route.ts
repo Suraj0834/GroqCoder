@@ -40,15 +40,7 @@ import {
   createRateLimitIdentifier,
   API_RATE_LIMITS,
 } from "@/lib/api-rate-limit";
-
-// Helper to decrypt API keys
-function decryptKey(encrypted: string): string {
-  const secret = process.env.API_KEYS_SECRET || process.env.NEXTAUTH_SECRET || "default-secret";
-  const buffer = Buffer.from(encrypted, "base64");
-  const secretBuffer = Buffer.from(secret);
-  const decrypted = buffer.map((byte, i) => byte ^ secretBuffer[i % secretBuffer.length]);
-  return Buffer.from(decrypted).toString("utf-8");
-}
+import { decryptKey } from "@/lib/api-keys";
 
 // Create AI client based on provider
 function createClient(
@@ -56,7 +48,7 @@ function createClient(
   apiKey: string
 ): OpenAI | Groq {
   const provider = getProviderById(providerId);
-  
+
   if (!provider) {
     throw new Error(`Unknown provider: ${providerId}`);
   }
@@ -196,7 +188,7 @@ export async function POST(request: NextRequest) {
   if (!session?.user?.email && FREE_PROVIDERS[providerId]) {
     const identifier = createRateLimitIdentifier(ip);
     const rateLimit = checkApiRateLimit(identifier, API_RATE_LIMITS.anonymous);
-    
+
     if (!rateLimit.allowed) {
       return NextResponse.json(
         {
@@ -234,7 +226,7 @@ export async function POST(request: NextRequest) {
     const truncateContext = (content: string, maxTokens: number): string => {
       const estimatedTokens = estimateTokens(content);
       if (estimatedTokens <= maxTokens) return content;
-      
+
       // Truncate to approximately maxTokens
       const maxChars = maxTokens * 4;
       const truncated = content.substring(0, maxChars);
@@ -264,7 +256,7 @@ export async function POST(request: NextRequest) {
       const pagesContext = pages
         .map((p: Page) => `- ${p.path} \n${truncateContext(p.html, Math.floor(maxContextTokens / pages.length))}`)
         .join("\n");
-      
+
       const promptsContext = previousPrompts
         .map((p: string) => `- ${p}`)
         .join("\n");
@@ -313,29 +305,29 @@ export async function POST(request: NextRequest) {
         }
       } catch (error: any) {
         console.error("Streaming error:", error);
-        
+
         // Parse Groq-specific errors
         let errorMessage = error.message || "An error occurred";
         let openSelectProvider = true;
-        
+
         // Handle rate limit / TPM errors
         if (error.status === 413 || errorMessage.includes("tokens per minute") || errorMessage.includes("TPM")) {
           errorMessage = "Request too large. Try a shorter prompt or use a model with higher limits.";
           openSelectProvider = true;
         }
-        
+
         // Handle rate limit errors
         if (error.status === 429 || errorMessage.includes("rate limit")) {
           errorMessage = "Rate limit exceeded. Please wait a moment and try again.";
           openSelectProvider = false;
         }
-        
+
         // Handle authentication errors
         if (error.status === 401 || error.status === 403) {
           errorMessage = "API key invalid or expired. Please check your settings.";
           openSelectProvider = true;
         }
-        
+
         await writer.write(
           encoder.encode(
             JSON.stringify({
@@ -353,14 +345,14 @@ export async function POST(request: NextRequest) {
     return response;
   } catch (error: any) {
     console.error("API route error:", error);
-    
+
     let errorMessage = error.message || "An error occurred";
-    
+
     // Parse Groq API error responses
     if (error.error?.message) {
       errorMessage = error.error.message;
     }
-    
+
     return NextResponse.json(
       {
         ok: false,
@@ -429,7 +421,7 @@ export async function PUT(request: NextRequest) {
   if (!session?.user?.email && FREE_PROVIDERS[providerId]) {
     const identifier = createRateLimitIdentifier(ip);
     const rateLimit = checkApiRateLimit(identifier, API_RATE_LIMITS.anonymous);
-    
+
     if (!rateLimit.allowed) {
       return NextResponse.json(
         {
@@ -454,7 +446,7 @@ export async function PUT(request: NextRequest) {
     const truncateHtml = (content: string, maxTokens: number): string => {
       const estimatedTokens = estimateTokens(content);
       if (estimatedTokens <= maxTokens) return content;
-      
+
       const maxChars = maxTokens * 4;
       const truncated = content.substring(0, maxChars);
       return truncated + "\n<!-- ...truncated... -->";
@@ -467,14 +459,14 @@ export async function PUT(request: NextRequest) {
 
     // Build a clear, structured prompt for the AI
     let userMessage = "";
-    
+
     // Add the current pages as context (with truncation)
     userMessage += "CURRENT HTML PAGES TO MODIFY:\n\n";
     pages?.forEach((p: Page) => {
       const truncatedHtml = truncateHtml(p.html, tokensPerPage);
       userMessage += `=== ${p.path} ===\n\`\`\`html\n${truncatedHtml}\n\`\`\`\n\n`;
     });
-    
+
     // Add previous prompts context if available (limit to last 3)
     if (previousPrompts && previousPrompts.length > 0) {
       userMessage += "PREVIOUS CONVERSATION:\n";
@@ -484,17 +476,17 @@ export async function PUT(request: NextRequest) {
       });
       userMessage += "\n";
     }
-    
+
     // Add selected element context if available
     if (selectedElementHtml) {
       userMessage += `IMPORTANT: Focus on modifying ONLY this element:\n\`\`\`html\n${selectedElementHtml}\n\`\`\`\n\n`;
     }
-    
+
     // Add available images if any
     if (files?.length > 0) {
       userMessage += `AVAILABLE IMAGES:\n${files.map((f: string) => `- ${f}`).join("\n")}\n\n`;
     }
-    
+
     // Add the actual user request
     userMessage += `USER REQUEST:\n${prompt}\n\nPlease modify the HTML according to the request above. Use the SEARCH/REPLACE format to make precise changes.`;
 
@@ -580,7 +572,7 @@ export async function PUT(request: NextRequest) {
 
     const chunk = response.choices[0]?.message?.content;
     console.log("AI Response for follow-up:", chunk?.substring(0, 500)); // Debug logging
-    
+
     if (!chunk) {
       return NextResponse.json(
         { ok: false, message: "No content returned from the model" },
@@ -596,14 +588,14 @@ export async function PUT(request: NextRequest) {
     if (projectType === "react" || projectType === "nextjs") {
       // For React/Next.js, we expect full file rewrites
       const parsedFiles = parseReactFiles(chunk);
-      
+
       if (parsedFiles.length === 0) {
         console.warn("No React files found in response");
       }
-      
+
       parsedFiles.forEach((file) => {
         const existingPageIndex = updatedPages.findIndex((p) => p.path === file.path);
-        
+
         if (existingPageIndex !== -1) {
           // Update existing file
           updatedPages[existingPageIndex] = {
@@ -622,7 +614,7 @@ export async function PUT(request: NextRequest) {
     } else {
       // Standard HTML path - parse full HTML from AI response
       // The AI now returns complete updated files using NEW_PAGE format
-      
+
       const newPageRegex = new RegExp(
         `${NEW_PAGE_START.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\s]+)\\s*${NEW_PAGE_END.replace(
           /[.*+?^${}()|[\]\\]/g,
@@ -636,7 +628,7 @@ export async function PUT(request: NextRequest) {
 
       let newPageMatch;
       let foundAnyPages = false;
-      
+
       while ((newPageMatch = newPageRegex.exec(chunk)) !== null) {
         foundAnyPages = true;
         const [, pagePath, pageContent] = newPageMatch;
@@ -647,9 +639,9 @@ export async function PUT(request: NextRequest) {
         if (htmlMatch) {
           newHtml = htmlMatch[1];
         }
-        
+
         newHtml = newHtml.trim();
-        
+
         if (!newHtml || newHtml.length < 50) {
           console.warn("Extracted HTML too short, skipping:", pagePath);
           continue;
@@ -661,15 +653,15 @@ export async function PUT(request: NextRequest) {
           // Update existing page - compute diff for highlighting
           const oldHtml = updatedPages[existingPageIndex].html;
           const lineRanges = getUpdatedLineRanges(oldHtml, newHtml);
-          
+
           updatedPages[existingPageIndex] = {
             path: pagePath,
             html: newHtml,
           };
-          
+
           // Add computed line ranges for highlighting
           updatedLines.push(...lineRanges);
-          
+
           console.log(`Updated ${pagePath}: ${lineRanges.length} changed regions`);
         } else {
           // Add new page
@@ -682,42 +674,42 @@ export async function PUT(request: NextRequest) {
           console.log(`Added new page: ${pagePath}`);
         }
       }
-      
+
       // Fallback: Try to extract HTML directly if no NEW_PAGE blocks found
       if (!foundAnyPages) {
         console.log("No NEW_PAGE blocks found, trying direct HTML extraction...");
-        
+
         // Try to find complete HTML in the response
         const htmlDocMatch = chunk.match(/```html\s*(<!DOCTYPE html>[\s\S]*?<\/html>)\s*```/i) ||
-                            chunk.match(/(<!DOCTYPE html>[\s\S]*?<\/html>)/i);
-        
+          chunk.match(/(<!DOCTYPE html>[\s\S]*?<\/html>)/i);
+
         if (htmlDocMatch && htmlDocMatch[1]) {
           const newHtml = htmlDocMatch[1].trim();
-          const mainPageIndex = updatedPages.findIndex((p) => 
+          const mainPageIndex = updatedPages.findIndex((p) =>
             p.path === "index.html" || p.path === "/" || p.path === "index"
           );
-          
+
           if (mainPageIndex !== -1) {
             const oldHtml = updatedPages[mainPageIndex].html;
             const lineRanges = getUpdatedLineRanges(oldHtml, newHtml);
-            
+
             updatedPages[mainPageIndex] = {
               path: updatedPages[mainPageIndex].path,
               html: newHtml,
             };
-            
+
             updatedLines.push(...lineRanges);
             console.log(`Fallback: Updated main page with ${lineRanges.length} changed regions`);
           } else if (updatedPages.length > 0) {
             // Update the first page if no index.html found
             const oldHtml = updatedPages[0].html;
             const lineRanges = getUpdatedLineRanges(oldHtml, newHtml);
-            
+
             updatedPages[0] = {
               path: updatedPages[0].path,
               html: newHtml,
             };
-            
+
             updatedLines.push(...lineRanges);
             console.log(`Fallback: Updated first page with ${lineRanges.length} changed regions`);
           }
@@ -728,7 +720,7 @@ export async function PUT(request: NextRequest) {
     }
 
     const hasChanges = updatedLines.length > 0 || updatedPages.length > pages.length || JSON.stringify(updatedPages) !== JSON.stringify(pages);
-    
+
     if (!hasChanges) {
       throw new Error("The AI did not generate any code changes. Please try rephrasing your request.");
     }
